@@ -159,7 +159,7 @@ function shop(ret,ask){
  ['まとめて売却 +'+sum+'G',spare.length?ask(spare.map(i=>IT[i][0]).join('・')+'を売る',()=>{S.inv=S.inv.filter(i=>PRICE[i]>=1000);S.gold+=sum}):null],
  ...S.unk.map((i,k)=>['鑑定：？'+SLOT[IT[i][1]]+' '+fee(i)+'G',S.gold>=fee(i)?()=>ident(k):null]),
  ...S.inv.map((i,k)=>['売る：'+IT[i][0]+' +'+half(i)+'G',ask(IT[i][0]+'を売る',()=>{S.inv.splice(k,1);S.gold+=half(i)})]),
- ...[0,1,2,3,4,5,6,7,8,9,14].map(i=>['買う：'+IT[i][0]+' '+PRICE[i]+'G',S.gold>=PRICE[i]?ask(IT[i][0]+'を買う '+PRICE[i]+'G',()=>{S.gold-=PRICE[i];S.inv.push(i)}):null])];
+ ...[0,1,2,3,4,5,6,7,8,9,14].map(i=>['買う：'+IT[i][0]+' '+PRICE[i]+'G（装備可：'+(S.P.filter(m=>can(m,i)).map(m=>m.n).join('・')||'なし')+'）',S.gold>=PRICE[i]?ask(IT[i][0]+'を買う '+PRICE[i]+'G',()=>{S.gold-=PRICE[i];S.inv.push(i)}):null])];
 }
 function train(ret,ask){
  const m=S.P[who];
@@ -176,6 +176,13 @@ function depart(){const g=build();g.forEach((r,y)=>r.forEach((k,x)=>{if(k==='C')
 function revive(m,c){S.gold-=c;if(m.st==='死亡')m.st=R(10)<9?'':'灰';else m.st=R(10)<7?'':'消失';
  if(alive(m)){m.hp=m.mhp;say(m.n+'は蘇った。')}else say(m.n+'は'+m.st+'になった…')}
 function healAll(){let h;while(h=healer()){const t=S.P.filter(m=>alive(m)&&m.hp<m.mhp).sort((a,b)=>a.hp/a.mhp-b.hp/b.mhp)[0];if(!t)break;heal(h,t)}}
+function goHome(){
+ const prev={'1,1':null},Q=[[1,1]];
+ for(const[x,y]of Q)for(const[a,b]of DIR){const p=x+a,q=y+b,k=p+','+q,w=at(p,q);if(k in prev||!S.seen[k]||w==='#'||(w==='D'&&!S.key))continue;prev[k]=[x,y];Q.push([p,q])}
+ camp=false;
+ while(!S.b&&!S.town&&(S.x>1||S.y>1)){const n=prev[S.x+','+S.y];if(!n)return say('帰り道が分からない。');S.d=DIR.findIndex(([a,b])=>S.x+a===n[0]&&S.y+b===n[1]);move(0)}
+ if(!S.b&&!S.town){S.town=true;page='';say('街へ帰還した。')}
+}
 function townMenu(){
  const ask=(t,f)=>()=>conf=[t,f],go=p=>()=>page=p,ret=['戻る',go('')];
  if(conf)return[['はい：'+conf[0],()=>{const f=conf[1];conf=null;f()}],['いいえ',()=>conf=null]];
@@ -251,6 +258,7 @@ function render(){
  else if(camp&&!S.town&&sel<0)B=[['隊列を変更',startForm],['全員治療',healAll],['キャンプを終える',()=>camp=false]];
  else if(S.town&&sel<0)B=townMenu();
  else{B=[['左を向く',()=>S.d=(S.d+3)%4],['前進',()=>move(0)],['右を向く',()=>S.d=(S.d+1)%4],[showMap?'地図を閉じる':'地図',()=>showMap=!showMap],['後退',()=>move(2)]];
+  if(S.x>1||S.y>1)B.push(['オート帰還',goHome]);
   if(!camp)B.push(['キャンプ',()=>{camp=true;sel=-1;say('キャンプを張った。仲間をタップすると魔法と装備を扱える。')}]);
   if(S.chest)B.push(['罠を調べる',()=>chest(0)],['罠を解除',()=>chest(1)],['開ける',()=>chest(2)]);
   if(S.x===1&&S.y===1)B.push(['街へ戻る',()=>{S.town=true;page='';say('街へ戻った。')}]);
@@ -261,7 +269,7 @@ function render(){
    t.eq.forEach((it,k)=>{if(it>=0)B.push(['外す：'+IT[it][0],()=>unequip(t,k)])})}}
  const u=S.b||S.over?null:S.P[sel];$('v').hidden=!!u;$('sheet').hidden=!u;
  if(u)$('sheet').innerHTML=`<b>${u.n}（${u.j}）</b> レベル${u.lv}　経験値${u.xp}<br>HP ${u.hp}/${u.mhp}　呪文 ${u.sp}/${u.msp}　攻撃 ${atk(u)}　防御 ${def(u)}<br>${STAT.map((n,i)=>n+' '+u.s[i]).join('　')}<br>${SLOT.map((n,k)=>n+'：'+(u.eq[k]<0?'なし':IT[u.eq[k]][0])).join('<br>')}<br>持ち物：${S.inv.map(i=>IT[i][0]).join('、')||'なし'}`;
- $('cmd').replaceChildren(...B.map(([t,f,r])=>{const e=document.createElement('button');e.textContent=t;e.disabled=!f;e.onclick=()=>{if(!r)arm=false;f();save();render()};return e}));
+ $('cmd').replaceChildren(...B.map(([t,f,r])=>{const e=document.createElement('button');e.textContent=t;e.disabled=!f;if(t.length>18)e.style.gridColumn='1/-1';e.onclick=()=>{if(!r)arm=false;f();save();render()};return e}));
 }
 try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
 if(!S)fresh();else{if(!S.inv){S.inv=[];S.P.forEach(kit)}say('中断した所から再開した。');S.res||=[];S.gold??=100;S.bodies||=[];S.unk||=[];[...S.P,...S.res,...S.bodies.flatMap(o=>o.P)].forEach(m=>{m.lv||=S.lv;m.xp??=S.xp});if(S.over&&!S.P.some(alive)){S.over='';check()}}
