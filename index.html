@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>忘れられた地下牢</title>
+<meta name="claude:search" content="スマホ向けのウィザードリィ風ダンジョン探索ゲームの試作版。6人パーティで地下1階を一人称視点で歩き、オートマップとコマンド戦闘を遊べる。">
+<style>
+:root{box-sizing:border-box;--bg:#e4e0d6;--fg:#22252b;--panel:#f4f2ec;--line:#8b877c;--hi:#8a5a12;color-scheme:light;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#171a21;--fg:#e6e2d6;--panel:#222731;--line:#4a5160;--hi:#e0b45c;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#171a21;--fg:#e6e2d6;--panel:#222731;--line:#4a5160;--hi:#e0b45c;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 "Hiragino Mincho ProN","Yu Mincho",serif}
+main{max-width:440px;margin:auto;padding:8px}
+canvas{display:block;width:100%;background:#000;border:2px solid var(--line)}
+#log{height:6.2em;overflow:auto;background:var(--panel);padding:4px 8px;margin:6px 0}
+#party{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}
+.m{background:var(--panel);border:1px solid var(--line);padding:2px 5px;font-size:12px}
+.m.on{border:2px solid var(--hi)}
+#cmd{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px}
+button{font:inherit;font-size:15px;min-height:48px;background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:4px;touch-action:manipulation}
+button:disabled{opacity:.35}
+[hidden]{display:none!important}
+#sheet{background:var(--panel);border:2px solid var(--line);padding:6px 10px}
+button.on{border:2px solid var(--hi);color:var(--hi)}
+</style></head><body><main>
+<canvas id="v" width="400" height="260"></canvas>
+<div id="sheet" hidden></div><div id="log" aria-live="polite"></div><div id="party"></div><div id="cmd"></div>
+</main><script>
+const N=16,KEY='dg1',DIR=[[0,-1],[1,0],[0,1],[-1,0]],$=i=>document.getElementById(i);
+const R=n=>Math.floor(Math.random()*n),alive=m=>m.st==='';
+let S,showMap=false,arm=false,sel=-1;
+// [名前, 部位, 攻撃, 防御, 装備できる職]
+const IT=[['短剣',0,1,0,'戦盗僧魔'],['長剣',0,4,0,'戦'],['戦鎚',0,3,0,'戦僧'],['短弓',0,3,0,'盗'],['杖',0,1,0,'僧魔'],['革鎧',1,0,1,'戦盗僧'],['鎖帷子',1,0,3,'戦僧'],['法衣',1,0,1,'僧魔'],['木の盾',2,0,1,'戦盗僧'],['鉄の盾',2,0,2,'戦'],['鋼の剣',0,6,0,'戦'],['銀の槌',0,5,0,'戦僧'],['狩人の弓',0,5,0,'盗'],['樫の杖',0,2,0,'僧魔'],['板金鎧',1,0,5,'戦'],['堅革の鎧',1,0,2,'戦盗僧'],['銀糸の法衣',1,0,3,'僧魔']];
+const STAT=['力','知恵','信仰心','生命力','素早さ','運'],SLOT=['武器','鎧','盾'];
+function kit(m,i){m.s=[[16,8,8,15,10,9],[15,8,9,16,9,10],[12,10,8,11,16,14],[11,10,15,12,9,11],[10,11,14,11,10,12],[8,16,9,9,11,10]][i];m.eq=[[1,6,-1],[1,6,-1],[3,5,8],[2,5,8],[2,5,8],[4,7,-1]][i]}
+const mod=(m,k)=>Math.floor((m.s[k]-10)/2);
+const gear=(m,k)=>m.eq.reduce((n,i)=>n+(i<0?0:IT[i][k]),0);
+const atk=m=>Math.max(0,Math.floor((m.s[0]-8)/2))+gear(m,2),def=m=>gear(m,3);
+function equip(m,i){const it=S.inv.splice(i,1)[0],k=IT[it][1];if(m.eq[k]>=0)S.inv.push(m.eq[k]);m.eq[k]=it}
+function unequip(m,k){S.inv.push(m.eq[k]);m.eq[k]=-1}
+const healer=()=>S.P.filter(m=>alive(m)&&sch(m).includes('僧')&&m.sp>0).sort((a,b)=>b.sp-a.sp)[0];
+function heal(h,t){h.sp--;t.hp=Math.min(t.mhp,t.hp+10+R(8)+mod(h,2));say(h.n+'の癒し。'+t.n+'のHPが'+t.hp+'になった。')}
+function pick(i){
+ if(S.b){if(S.b.heal&&alive(S.P[i])){order('癒し',i);save();render()}return}
+ if(S.over)return;
+ if(form){if(pa<0)pa=i;else{[S.P[pa],S.P[i]]=[S.P[i],S.P[pa]];pa=-1;say('隊列を変更した。');save()}return render()}
+ if(S.town&&page==='酒場'){if(i){[S.P[i-1],S.P[i]]=[S.P[i],S.P[i-1]];save()}}else sel=sel===i?-1:i;render();
+}
+
+function build(){
+ let seed=7;const r=n=>(seed=(seed*16807)%2147483647)%n;
+ const g=[...Array(N)].map(()=>Array(N).fill('#'));
+ const st=[[1,1]];g[1][1]='.';
+ while(st.length){const[x,y]=st.at(-1);
+  const o=DIR.map(([a,b])=>[x+a*2,y+b*2,x+a,y+b]).filter(([p,q])=>p>0&&q>0&&p<14&&q<14&&g[q][p]==='#');
+  if(!o.length){st.pop();continue}
+  const[p,q,a,b]=o[r(o.length)];g[b][a]=g[q][p]='.';st.push([p,q])}
+ const dist={'1,1':0},Q=[[1,1]],ends=[];
+ for(const[x,y]of Q){let n=0;for(const[a,b]of DIR){const p=x+a,q=y+b;if(g[q][p]==='#')continue;n++;if(!(p+','+q in dist)){dist[p+','+q]=dist[x+','+y]+1;Q.push([p,q])}}
+  if(n===1&&!(x===1&&y===1))ends.push([x,y])}
+ ends.sort((a,b)=>dist[b]-dist[a]);
+ const[bx,by]=ends[0];g[by][bx]='B';
+ for(const[a,b]of DIR)if(g[by+b][bx+a]!=='#')g[by+b][bx+a]='D';
+ g[ends[1][1]][ends[1][0]]='K';
+ ends.slice(2,6).forEach(([x,y])=>g[y][x]='C');
+ for(let i=0,t=0;i<99&&t<5;i++){const[x,y]=Q[4+r(Q.length-4)];if(g[y][x]==='.'){g[y][x]='T';t++}}
+ return g;
+}
+
+function fresh(){
+ const P=[['アルド','戦',30,8,3,0],['ブラム','戦',28,8,3,0],['シーフ','盗',22,6,2,0],['セラ','僧',22,4,2,3],['ヨナ','僧',20,4,2,3],['ミラ','魔',16,3,1,4]]
+  .map(([n,j,h,a,d,s])=>({n,j,hp:h,mhp:h,atk:a,def:d,sp:s,msp:s,st:''}));
+ S={g:build(),x:1,y:1,d:1,P,seen:{},key:false,xp:0,lv:1,b:null,chest:null,log:[],over:''};
+ if(S.g[1][2]==='#')S.d=2;
+ S.inv=[];sel=-1;S.P.forEach(kit);S.res=[];S.gold=600;S.unk=[];S.P.forEach(m=>{m.lv=1;m.xp=0});who=-1;S.bodies=[];S.town=true;page='';conf=null;
+ see();say('地下牢に降りた。鍵を探し、奥の扉の先の頭目を倒せ。');
+}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function say(t){S.log.push(t);S.log=S.log.slice(-30)}
+const at=(x,y)=>S.g[y]?.[x]??'#';
+function see(){S.seen[S.x+','+S.y]=1;for(const[a,b]of DIR)S.seen[(S.x+a)+','+(S.y+b)]=1}
+
+function move(k){
+ const d=(S.d+k)%4,x=S.x+DIR[d][0],y=S.y+DIR[d][1],c=at(x,y);
+ if(c==='#')return say('壁だ。');
+ if(c==='D'&&!S.key)return say('扉には鍵がかかっている。');
+ S.x=x;S.y=y;S.chest=null;sel=-1;see();
+ S.bodies=S.bodies.filter(o=>{if(o.x!==x||o.y!==y)return true;S.res.push(...o.P);say('仲間の遺体を回収した。寺院で蘇生しよう。');return false});
+ if(c==='D'){S.g[y][x]='.';say('鍵で扉を開けた。')}
+ if(c==='K'){S.key=true;S.g[y][x]='.';say('古びた鍵を手に入れた！')}
+ if(c==='T'){if(thief()&&R(10)<6*TS[thief().j])say('盗賊が罠を見抜き、避けて通った。');
+  else{say('罠だ！ 矢が降りそそぐ。');S.P.filter(alive).forEach(m=>hurt(m,3+R(5)));check()}}
+ else if(c==='C'){S.chest={seen:false};say('宝箱がある。')}
+ else if(c==='B'){say('ゴブリンの頭目が立ちはだかる！');fight([['頭目',80,11,3,120],['ゴブリン',14,6,1,10],['ゴブリン',14,6,1,10]],true)}
+ else if((x>1||y>1)&&R(100)<11){const T=[['大ねずみ',9,5,0,7],['ゴブリン',14,6,1,10],['骸骨兵',18,7,2,14]],e=T[R(3)];fight(Array(1+R(3)).fill(e))}
+}
+
+function hurt(m,n){m.hp-=n;if(m.hp<=0){m.hp=0;m.st='死亡';say(m.n+'は倒れた。')}}
+function check(){if(S.P.length&&!S.P.some(alive)){S.bodies.push({x:S.x,y:S.y,P:S.P});S.P=[];S.gold=Math.floor(S.gold/2);S.b=S.chest=null;S.town=true;page='';sel=-1;say('全滅した… 酒場で救助隊を組もう。')}}
+function fight(list,boss){
+ S.b={boss:!!boss,E:list.map(([n,h,a,d,x])=>({n,hp:h,atk:a,def:d,xp:x})),i:0,c:[],t:0,buff:0};
+ say('敵が現れた！');next(true);
+}
+function next(first){const b=S.b;if(!first)b.i++;while(b.i<S.P.length&&!alive(S.P[b.i]))b.i++}
+function order(c,h){S.b.c[S.b.i]={c,t:S.b.t,h};S.b.heal=false;next()}
+function back(){const b=S.b;let i=b.i-1;while(i>=0&&!alive(S.P[i]))i--;if(i>=0){b.i=i;b.c[i]=null}b.heal=false}
+
+function turn(){
+ const b=S.b,foes=()=>b.E.filter(e=>e.hp>0);
+ const acts=[];
+ S.P.forEach((m,i)=>alive(m)&&b.c[i]&&acts.push({m,...b.c[i],s:m.s[4]+R(10)}));
+ foes().forEach(e=>acts.push({e,s:R(14)}));
+ acts.sort((p,q)=>q.s-p.s);
+ const guard=new Set(acts.filter(a=>a.c==='防御').map(a=>a.m));
+ for(const a of acts){
+  if(!foes().length||!S.P.some(alive))break;
+  if(a.e){if(a.e.hp<=0)continue;
+   const l=S.P.filter(alive),f=S.P.slice(0,3).filter(alive),t=(f.length?f:l)[R((f.length?f:l).length)];
+   let n=Math.max(1,a.e.atk+R(5)-def(t)-b.buff);if(guard.has(t))n=Math.ceil(n/2);
+   say(a.e.n+'の攻撃。'+t.n+'に'+n);hurt(t,n);continue}
+  const m=a.m;if(!alive(m))continue;
+  const t=b.E[a.t]?.hp>0?b.E[a.t]:foes()[0];
+  const dmg=(e,n)=>{e.hp-=n;say(m.n+'→'+e.n+' '+n+(e.hp<=0?'（撃破）':''))};
+  if(a.c==='攻撃')R(10)<8?dmg(t,m.j==='忍'&&t.n!=='頭目'&&!R(8)?t.hp:Math.max(1,atk(m)+R(6)-t.def)*(R(100)<m.s[5]?2:1)):say(m.n+'の攻撃は外れた。');
+  else if(a.c!=='防御'&&m.sp>0){m.sp--;
+   if(a.c==='癒し'){const h=alive(S.P[a.h]||{})?S.P[a.h]:S.P.filter(alive).sort((p,q)=>p.hp/p.mhp-q.hp/q.mhp)[0];h.hp=Math.min(h.mhp,h.hp+10+R(8)+mod(m,2));say(m.n+'の癒し。'+h.n+'が回復')}
+   if(a.c==='聖光')dmg(t,9+R(8)+mod(m,2));
+   if(a.c==='鈍り'){foes().forEach(e=>e.atk=Math.max(2,e.atk-2));say('敵の動きが鈍った。')}
+   if(a.c==='火矢')dmg(t,12+R(9)+mod(m,1));
+   if(a.c==='炎嵐')foes().forEach(e=>dmg(e,7+R(6)+mod(m,1)));
+   if(a.c==='守護'){b.buff=2;say('守りの膜が味方を包む。')}}
+ }
+ check();if(!S.b)return;
+ if(!foes().length){const x=b.E.reduce((s,e)=>s+e.xp,0);S.gold+=x*3;say('勝利！ 経験値'+x+'、'+x*3+'G');gain(x);
+  if(b.boss){S.over='頭目を討ち取った！ 試作版クリア';say(S.over)}
+  S.b=null;
+  
+  return}
+ b.i=0;b.c=[];next(true);
+}
+
+function flee(){if(!S.b.boss&&R(10)<6){S.b=null;say('逃げ出した。')}else{say('逃げられない！');S.b.heal=false;S.b.c=[];S.b.i=6;turn()}}
+let page='',conf=null;
+const JOB='戦盗僧魔',TS={'盗':1,'忍':.8,'秘':.6,'狩':.6},thief=()=>S.P.filter(m=>TS[m.j]&&alive(m)).sort((a,b)=>TS[b.j]-TS[a.j])[0];
+let who=-1,form=false,pa=-1,camp=false;
+const startForm=()=>{form=true;sel=-1;pa=-1;say('入れ替える2人を順にタップしよう。')};
+const sch=m=>m.sch??(m.j==='僧'?'僧':m.j==='魔'?'魔':'');
+const can=(m,i)=>[...({'侍':'戦','騎':'戦','賢':'僧魔','忍':'盗','秘':'盗魔','狩':'盗僧'}[m.j]||m.j)].some(c=>IT[i][4].includes(c));
+const ranged=m=>m.j==='盗'||m.j==='狩';
+const PRICE=[5,25,30,20,10,50,90,15,20,40,4000,4000,4000,2500,750,1500,1500],half=i=>PRICE[i]>>1;
+const RATE={'戦':1,'盗':.9,'僧':1,'魔':1.1,'侍':1.4,'騎':1.5,'賢':1.6,'忍':1.4,'秘':1.4,'狩':1.4};
+const UP={'侍':[[[0,15],[1,11],[4,10]],'魔',1],'騎':[[[0,15],[2,12],[3,13]],'僧',1],'賢':[[[1,12],[2,12]],'僧魔',3],'忍':[[[0,13],[4,14]],'',0],'秘':[[[1,13],[4,12]],'魔',2],'狩':[[[2,12],[4,12]],'僧',1]};
+function reclass(m,j){const[,s,n]=UP[j];m.sch=[...new Set(sch(m)+s)].join('');m.j=j;m.lv=1;m.xp=0;m.msp=Math.max(m.msp>>1,n);m.sp=Math.min(m.sp,m.msp);m.eq.forEach((i,k)=>{if(i>=0&&!can(m,i))unequip(m,k)});say(m.n+'は'+j+'に転職した。')}
+function gain(x){[...S.P,...S.res].forEach(m=>{if(!alive(m))return;m.xp+=S.P.includes(m)?x:x>>2;while(m.xp>=m.lv*(m.lv+1)*30*RATE[m.j]){m.lv++;m.mhp+=2+R(4)+Math.max(0,mod(m,3));m.s[R(6)]++;m.s[R(6)]++;if(m.msp&&m.lv%2)m.msp++;say(m.n+'はレベル'+m.lv+'になった！')}})}
+function shop(ret,ask){
+ const sage=S.P.some(m=>m.j==='賢'&&alive(m)),fee=i=>sage?0:half(i),all=S.unk.reduce((n,i)=>n+fee(i),0),spare=S.inv.filter(i=>PRICE[i]<1000),sum=spare.reduce((n,i)=>n+half(i),0);
+ const ident=k=>{const i=S.unk.splice(k,1)[0];S.gold-=fee(i);S.inv.push(i);say('鑑定結果：'+IT[i][0])};
+ return[ret,
+ ['まとめて鑑定 '+all+'G',S.unk.length&&S.gold>=all?ask('全部鑑定 '+all+'G',()=>{while(S.unk.length)ident(0)}):null],
+ ['まとめて売却 +'+sum+'G',spare.length?ask(spare.map(i=>IT[i][0]).join('・')+'を売る',()=>{S.inv=S.inv.filter(i=>PRICE[i]>=1000);S.gold+=sum}):null],
+ ...S.unk.map((i,k)=>['鑑定：？'+SLOT[IT[i][1]]+' '+fee(i)+'G',S.gold>=fee(i)?()=>ident(k):null]),
+ ...S.inv.map((i,k)=>['売る：'+IT[i][0]+' +'+half(i)+'G',ask(IT[i][0]+'を売る',()=>{S.inv.splice(k,1);S.gold+=half(i)})]),
+ ...[0,1,2,3,4,5,6,7,8,9,14].map(i=>['買う：'+IT[i][0]+' '+PRICE[i]+'G',S.gold>=PRICE[i]?ask(IT[i][0]+'を買う '+PRICE[i]+'G',()=>{S.gold-=PRICE[i];S.inv.push(i)}):null])];
+}
+function train(ret,ask){
+ const m=S.P[who];
+ if(!m)return[ret,['隊列を変更',startForm],...S.P.map((p,i)=>['転職：'+p.n+'（'+p.j+'）',alive(p)&&JOB.includes(p.j)?()=>who=i:null])];
+ return[['戻る',()=>who=-1],...Object.entries(UP).map(([j,[req]])=>[j+'（'+req.map(([k,v])=>STAT[k]+v).join(' ')+'）',req.every(([k,v])=>m.s[k]>=v)?ask(m.n+'を'+j+'に転職（レベル1になる）',()=>{reclass(m,j);who=-1}):null])];
+}
+function mk(j){const k=JOB.indexOf(j),h=[30,22,22,16][k],p=[0,0,3,4][k];S.hired=(S.hired||0)+1;
+ const m={n:['カイ','リナ','ドグ','ノエ','ハル','ゼス','ユノ','ガロ'][S.hired%8]+S.hired,j,hp:h,mhp:h,sp:p,msp:p,st:'',lv:1,xp:0};kit(m,[0,2,3,5][k]);m.eq=[k<2?0:4,-1,-1];return m}
+function auto(){const pool=[...S.P,...S.res],ok=pool.filter(alive).sort((a,b)=>b.mhp-a.mhp),team=[];
+ for(const j of '戦戦盗僧僧魔'){const k=ok.findIndex(m=>m.j===j);if(k>=0)team.push(...ok.splice(k,1))}
+ while(team.length<6&&ok.length)team.push(ok.shift());S.P=team;S.res=pool.filter(m=>!team.includes(m))}
+function depart(){const g=build();g.forEach((r,y)=>r.forEach((k,x)=>{if(k==='C')S.g[y][x]='C'}));
+ S.town=false;S.x=S.y=1;S.d=S.g[1][2]==='#'?2:1;S.chest=null;sel=-1;see();say('迷宮に入った。')}
+function revive(m,c){S.gold-=c;if(m.st==='死亡')m.st=R(10)<9?'':'灰';else m.st=R(10)<7?'':'消失';
+ if(alive(m)){m.hp=m.mhp;say(m.n+'は蘇った。')}else say(m.n+'は'+m.st+'になった…')}
+function healAll(){let h;while(h=healer()){const t=S.P.filter(m=>alive(m)&&m.hp<m.mhp).sort((a,b)=>a.hp/a.mhp-b.hp/b.mhp)[0];if(!t)break;heal(h,t)}}
+function townMenu(){
+ const ask=(t,f)=>()=>conf=[t,f],go=p=>()=>page=p,ret=['戻る',go('')];
+ if(conf)return[['はい：'+conf[0],()=>{const f=conf[1];conf=null;f()}],['いいえ',()=>conf=null]];
+ if(page==='商店')return shop(ret,ask);
+ if(page==='訓練場')return train(ret,ask);
+ if(page==='酒場')return[ret,['救助隊を自動編成',auto],
+  ...S.P.map((m,i)=>['外す：'+m.n+'（'+m.j+'）',()=>S.res.push(...S.P.splice(i,1))]),
+  ...S.res.map((m,i)=>['加える：'+m.n+'（'+m.j+m.st+'）',S.P.length<6&&m.st!=='消失'?()=>S.P.push(...S.res.splice(i,1)):null]),
+  ...[...JOB].map(j=>['雇う：'+j,S.res.length<20?()=>S.res.push(mk(j)):null])];
+ if(page==='宿屋'){const l=S.P.filter(alive),c=l.length*10;return[ret,
+  ['全員宿泊 '+c+'G',S.gold>=c?ask('全員宿泊 '+c+'G',()=>{S.gold-=c;l.forEach(m=>{m.hp=m.mhp;m.sp=m.msp});say('全員が全快した。')}):null],
+  ['馬小屋（無料・呪文のみ）',()=>{l.forEach(m=>m.sp=m.msp);say('呪文の回数が戻った。')}],
+  ['全員治療',ask('呪文で全員治療',healAll)]]}
+ if(page==='寺院')return[ret,...[...S.P,...S.res].filter(m=>m.st==='死亡'||m.st==='灰').map(m=>{const c=250*m.lv*(m.st==='灰'?2:1);return['蘇生：'+m.n+'（'+m.st+'）'+c+'G',S.gold>=c?ask(m.n+'を蘇生 '+c+'G',()=>revive(m,c)):null]})];
+ return[['酒場',go('酒場')],['宿屋',go('宿屋')],['寺院',go('寺院')],['商店',go('商店')],['訓練場',()=>{page='訓練場';who=-1}],['前回の編成で迷宮へ',S.P.some(alive)?depart:null]];
+}
+function chest(a){
+ const th=!!thief();
+ if(a===0){S.chest.seen=true;return say(th?'盗賊「毒針の罠だ」':'何かの仕掛けがあるようだ。')}
+ if(a===1){if(S.chest.seen&&R(100)<(th?85*TS[thief().j]:30)){S.chest.safe=true;return say('罠を解除した。')}a=2;say('解除に失敗した！')}
+ if(!S.chest.safe){const l=S.P.filter(alive),m=l[R(l.length)];say('毒針が'+m.n+'を刺した。');hurt(m,8+R(6));check()}
+ if(S.P.some(alive)){const i=10+R(7),g=30+R(70);S.unk.push(i);S.gold+=g;say(g+'Gと？'+SLOT[IT[i][1]]+'を手に入れた。商店で鑑定しよう。')}
+ S.g[S.y][S.x]='.';S.chest=null;
+}
+
+const c=$('v').getContext('2d');
+function poly(p,col){c.beginPath();p.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y));c.closePath();c.fillStyle=col;c.fill();c.strokeStyle='#d8cfb4';c.stroke()}
+function text(t,x,y,s,col='#f0e6c8'){c.font=s+'px serif';c.textAlign='center';c.fillStyle=col;c.fillText(t,x,y)}
+function draw(){
+ c.fillStyle='#000';c.fillRect(0,0,400,260);
+ if(S.b){S.b.E.forEach((e,i)=>{if(e.hp<=0)return;const x=400/S.b.E.length*(i+.5),sel=i===S.b.t;
+   text(e.n==='大ねずみ'?'🐀':e.n==='骸骨兵'?'💀':'👺',x,140,e.n==='頭目'?90:56);
+   text((sel?'▼':'')+e.n,x,185,15,sel?'#ffd36b':'#f0e6c8');text('HP '+e.hp,x,205,13)});return}
+ if(S.town){text('街'+(page?'・'+page:''),200,120,34);text('所持金 '+S.gold+'G　控え'+S.res.length+'人',200,170,16);return}
+ if(showMap){map(72,2,16);return}
+ const Z=[1.3,.82,.5,.32,.21],X=u=>200+u*200,Y=(u,t)=>130+t*u*130;
+ const f=DIR[S.d],rt=DIR[(S.d+1)%4];
+ for(let d=3;d>=0;d--)for(const s of[-2,2,-1,1,0]){
+  const k=at(S.x+f[0]*d+rt[0]*s,S.y+f[1]*d+rt[1]*s),n=Z[d],fr=Z[d+1],sh=70-d*14;
+  if(k==='#'||k==='D'){
+   const col=k==='D'?`rgb(${sh+50},${sh+10},20)`:`rgb(${sh},${sh+6},${sh+18})`;
+   if(s){const e=s<0?2*s+1:2*s-1;poly([[X(e*n),Y(n,-1)],[X(e*fr),Y(fr,-1)],[X(e*fr),Y(fr,1)],[X(e*n),Y(n,1)]],col)}
+   if(d)poly([[X((2*s-1)*n),Y(n,-1)],[X((2*s+1)*n),Y(n,-1)],[X((2*s+1)*n),Y(n,1)],[X((2*s-1)*n),Y(n,1)]],col)}
+  else if(!s&&d){const t={K:'🗝️',C:'🧰',B:'👺'}[k];if(t)text(t,200,Y(n,.8),90*n)}
+ }
+ map(318,6,5);
+}
+function map(ox,oy,z){
+ c.fillStyle='#000c';c.fillRect(ox,oy,N*z,N*z);
+ for(let y=0;y<N;y++)for(let x=0;x<N;x++){if(!S.seen[x+','+y])continue;const k=at(x,y);
+  c.fillStyle=k==='#'?'#667':{D:'#b0702c',C:'#e0b45c',K:'#6cf',B:'#c44',T:'#2b2b33'}[k]||'#2b2b33';c.fillRect(ox+x*z,oy+y*z,z-1,z-1)}
+ S.bodies.forEach(o=>text('✝',ox+(o.x+.5)*z,oy+(o.y+.85)*z,z+3,'#f66'));
+ text('▲►▼◄'[S.d],ox+(S.x+.5)*z,oy+(S.y+.85)*z,z+2,'#fff');
+}
+
+function render(){
+ draw();
+ $('log').innerHTML=S.log.map(t=>'<div>'+t+'</div>').join('');$('log').scrollTop=1e5;
+ $('party').innerHTML=S.P.map((m,i)=>`<div class="m${(S.b?S.b.i===i:sel===i||pa===i)?' on':''}">${i<3?'前':'後'} ${m.n}（${m.j}）<br>${m.st||'HP '+m.hp+'/'+m.mhp}${m.msp?' 呪'+m.sp:''}${S.b&&S.b.c[i]&&alive(m)?'<br>▶'+S.b.c[i].c+(S.b.c[i].h>=0?'→'+S.P[S.b.c[i].h].n:''):''}</div>`).join('');
+ [...$('party').children].forEach((e,i)=>e.onclick=()=>pick(i));
+ let B=[];const restart=[arm?'本当に消して最初から':'最初から',()=>{if(arm){arm=false;fresh()}else arm=true},'r'];
+ if(S.over)B=[restart];
+ else if(S.b){const m=S.P[S.b.i],none=['—',null];
+  const liv=S.b.E.map((e,i)=>e.hp>0?i:-1).filter(i=>i>=0);
+  if(!liv.includes(S.b.t))S.b.t=liv[0];
+  if(!m)B=[['一人戻る',back],none,['この内容で実行',turn]];
+  else if(S.b.heal)B=[...S.P.flatMap((t,i)=>alive(t)?[[t.n+' '+t.hp+'/'+t.mhp,()=>order('癒し',i)]]:[]),['やめる',()=>S.b.heal=false]];
+  else{const sp=m.sp?[...(sch(m).includes('僧')?['癒し','聖光','鈍り']:[]),...(sch(m).includes('魔')?['火矢','炎嵐','守護']:[])]:[];
+   B=[['攻撃',S.b.i<3||ranged(m)?()=>order('攻撃'):null],['防御',()=>order('防御')],['逃げる',flee],
+    ...(sp.length?sp.map(s=>[s,s==='癒し'?()=>S.b.heal=true:()=>order(s)]):[none,none,none]),['一人戻る',back]];
+   if(liv.length>1)B.push(['狙いを変更',()=>S.b.t=liv[(liv.indexOf(S.b.t)+1)%liv.length]])}}
+ else if(form)B=[['隊列変更を終える',()=>{form=false;pa=-1}]];
+ else if(camp&&!S.town&&sel<0)B=[['隊列を変更',startForm],['全員治療',healAll],['キャンプを終える',()=>camp=false]];
+ else if(S.town&&sel<0)B=townMenu();
+ else{B=[['左を向く',()=>S.d=(S.d+3)%4],['前進',()=>move(0)],['右を向く',()=>S.d=(S.d+1)%4],[showMap?'地図を閉じる':'地図',()=>showMap=!showMap],['後退',()=>move(2)]];
+  if(!camp)B.push(['キャンプ',()=>{camp=true;sel=-1;say('キャンプを張った。仲間をタップすると魔法と装備を扱える。')}]);
+  if(S.chest)B.push(['罠を調べる',()=>chest(0)],['罠を解除',()=>chest(1)],['開ける',()=>chest(2)]);
+  if(S.x===1&&S.y===1)B.push(['街へ戻る',()=>{S.town=true;page='';say('街へ戻った。')}]);
+  const t=S.P[sel],h=healer();
+  if(t){B=[['閉じる',()=>sel=-1]];
+   if(h&&alive(t)&&t.hp<t.mhp)B.push([t.n+'を癒す（'+h.n+' 残'+h.sp+'）',()=>heal(h,t)]);
+   S.inv.forEach((it,i)=>{const x=IT[it];if(can(t,it))B.push(['装備：'+x[0]+(x[1]?' 防'+x[3]:' 攻'+x[2]),()=>equip(t,i)])});
+   t.eq.forEach((it,k)=>{if(it>=0)B.push(['外す：'+IT[it][0],()=>unequip(t,k)])})}}
+ const u=S.b||S.over?null:S.P[sel];$('v').hidden=!!u;$('sheet').hidden=!u;
+ if(u)$('sheet').innerHTML=`<b>${u.n}（${u.j}）</b> レベル${u.lv}　経験値${u.xp}<br>HP ${u.hp}/${u.mhp}　呪文 ${u.sp}/${u.msp}　攻撃 ${atk(u)}　防御 ${def(u)}<br>${STAT.map((n,i)=>n+' '+u.s[i]).join('　')}<br>${SLOT.map((n,k)=>n+'：'+(u.eq[k]<0?'なし':IT[u.eq[k]][0])).join('<br>')}<br>持ち物：${S.inv.map(i=>IT[i][0]).join('、')||'なし'}`;
+ $('cmd').replaceChildren(...B.map(([t,f,r])=>{const e=document.createElement('button');e.textContent=t;e.disabled=!f;e.onclick=()=>{if(!r)arm=false;f();save();render()};return e}));
+}
+try{S=JSON.parse(localStorage.getItem(KEY))}catch(e){}
+if(!S)fresh();else{if(!S.inv){S.inv=[];S.P.forEach(kit)}say('中断した所から再開した。');S.res||=[];S.gold??=100;S.bodies||=[];S.unk||=[];[...S.P,...S.res,...S.bodies.flatMap(o=>o.P)].forEach(m=>{m.lv||=S.lv;m.xp??=S.xp});if(S.over&&!S.P.some(alive)){S.over='';check()}}
+save();render();
+</script></body></html>
